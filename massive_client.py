@@ -85,3 +85,16 @@ class MassiveClient:
         """
         data = self.get(f"/v2/aggs/ticker/{symbol}/prev")
         return data
+
+    def get_news(self, symbol: str, limit: int = 10) -> dict:
+        """
+        Fetch recent news articles mentioning a single symbol in a SINGLE
+        API call (no pagination). Returns the raw response, e.g.:
+            {"results": [{"id": ..., "title": ..., "publisher": {"name": ...},
+                          "author": ..., "published_utc": ..., "article_url": ...,
+                          "description": ..., "image_url": ...}],
+             "count": N, "status": "OK", ...}
+        Callers extract the fields they want to persist.
+        """
+        data = self.get("/v2/reference/news", params={"ticker": symbol, "limit": limit})
+        return data

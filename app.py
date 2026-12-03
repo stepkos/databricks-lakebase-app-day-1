@@ -28,6 +28,7 @@ _w = WorkspaceClient()
 
 TABLE_NAME = os.environ.get("MASSIVE_TABLE_NAME", "massive_records")
 WATCHLIST_TABLE_NAME = os.environ.get("WATCHLIST_TABLE_NAME", "watchlist")
+NEWS_TABLE_NAME = os.environ.get("NEWS_TABLE_NAME", "ticker_news")
 
 # Basic stock ticker shape check: 1-10 uppercase letters, with an optional
 # ".X" or ".XX" share-class suffix (e.g. "BRK.B"). This rejects obviously
@@ -60,6 +61,33 @@ def ensure_watchlist_table():
             PRIMARY KEY (symbol, email)
         )
         """
+    )
+
+
+def ensure_news_table():
+    """Create the ticker news table in Lakebase if it doesn't exist yet.
+
+    One row per news article, keyed by the Massive article id so refetching
+    the same articles upserts (updates) instead of duplicating them.
+    """
+    lakebase.run_write(
+        f"""
+        CREATE TABLE IF NOT EXISTS {NEWS_TABLE_NAME} (
+            id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            title TEXT,
+            publisher TEXT,
+            author TEXT,
+            article_url TEXT,
+            image_url TEXT,
+            description TEXT,
+            published_utc TIMESTAMPTZ,
+            fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+        """
+    )
+    lakebase.run_write(
+        f"CREATE INDEX IF NOT EXISTS idx_{NEWS_TABLE_NAME}_symbol ON {NEWS_TABLE_NAME} (symbol)"
     )
 
 
@@ -195,6 +223,120 @@ def add_to_watchlist():
     )
 
     return jsonify({"symbol": symbol, "email": email, "latest_price": price})
+
+
+@app.route("/watchlist", methods=["DELETE"])
+def remove_from_watchlist():
+    """
+    Remove a symbol from the current user's watchlist in Lakebase.
+    Accepts the symbol either as a JSON body ({"symbol": "AAPL"}) or as a
+    ?symbol=AAPL query parameter, so it works with fetch DELETE bodies and
+    plain REST clients alike. Only ever touches the current user's rows.
+    """
+    ensure_watchlist_table()
+
+    if request.is_json:
+        symbol = request.json.get("symbol", "")
+    else:
+        symbol = request.args.get("symbol", "")
+
+    symbol = symbol.strip().upper() if isinstance(symbol, str) else ""
+
+    if not symbol or not _TICKER_RE.match(symbol):
+        return jsonify({"error": f"Invalid ticker symbol: {symbol!r}"}), 400
+
+    email = _current_user_email()
+
+    lakebase.run_write(
+        f"DELETE FROM {WATCHLIST_TABLE_NAME} WHERE symbol = %s AND email = %s",
+        (symbol, email),
+    )
+
+    return jsonify({"deleted": symbol, "email": email})
+
+
+@app.route("/news", methods=["POST"])
+def fetch_ticker_news():
+    """
+    Fetch recent news for a single symbol from Massive using exactly ONE
+    API call (see MassiveClient.get_news), upsert the articles into the
+    ticker_news table in Lakebase, and return the stored articles for that
+    symbol (newest first). Articles are keyed by their Massive id, so
+    re-fetching a symbol refreshes its news instead of duplicating rows.
+    """
+    ensure_news_table()
+
+    if request.is_json:
+        symbol = request.json.get("symbol", "")
+    else:
+        symbol = request.args.get("symbol", "")
+
+    symbol = symbol.strip().upper() if isinstance(symbol, str) else ""
+
+    if not symbol or not _TICKER_RE.match(symbol):
+        return jsonify({"error": f"Invalid ticker symbol: {symbol!r}"}), 400
+
+    client = MassiveClient()
+    try:
+        data = client.get_news(symbol, limit=10)
+    except requests.HTTPError:
+        return jsonify({"error": f"Failed to fetch news for ticker: {symbol}"}), 502
+
+    articles = data.get("results") or [] if isinstance(data, dict) else []
+
+    count = 0
+    with lakebase.get_connection() as conn:
+        with conn.cursor() as cur:
+            for article in articles:
+                article_id = article.get("id")
+                if not article_id:
+                    continue  # rows without an id can't be keyed; skip them
+                publisher = article.get("publisher") or {}
+                cur.execute(
+                    f"""
+                    INSERT INTO {NEWS_TABLE_NAME} (
+                        id, symbol, title, publisher, author, article_url,
+                        image_url, description, published_utc, fetched_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                    ON CONFLICT (id) DO UPDATE
+                        SET symbol = EXCLUDED.symbol,
+                            title = EXCLUDED.title,
+                            publisher = EXCLUDED.publisher,
+                            author = EXCLUDED.author,
+                            article_url = EXCLUDED.article_url,
+                            image_url = EXCLUDED.image_url,
+                            description = EXCLUDED.description,
+                            published_utc = EXCLUDED.published_utc,
+                            fetched_at = now()
+                    """,
+                    (
+                        article_id,
+                        symbol,
+                        article.get("title"),
+                        publisher.get("name"),
+                        article.get("author"),
+                        article.get("article_url"),
+                        article.get("image_url"),
+                        article.get("description"),
+                        article.get("published_utc"),
+                    ),
+                )
+                count += 1
+            conn.commit()
+
+    rows = lakebase.run_query(
+        f"""
+        SELECT id, symbol, title, publisher, author, article_url,
+               description, published_utc, fetched_at
+        FROM {NEWS_TABLE_NAME}
+        WHERE symbol = %s
+        ORDER BY published_utc DESC NULLS LAST
+        LIMIT 10
+        """,
+        (symbol,),
+    )
+    return jsonify({"symbol": symbol, "stored": count, "articles": rows})
 
 
 def _extract_latest_price(data: dict) -> float | None:

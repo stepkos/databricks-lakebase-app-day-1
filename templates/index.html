@@ -124,6 +124,87 @@
     tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
     td:nth-child(3) { font-variant-numeric: tabular-nums; font-weight: 600; }
     td:nth-child(4) { color: var(--muted); font-size: 13px; }
+    td:nth-child(5) { text-align: right; }
+    .remove-btn {
+      margin-top: 0;
+      padding: 5px 12px;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .remove-btn:hover {
+      color: #ff6b6b;
+      border-color: #ff6b6b;
+      background: rgba(255, 107, 107, 0.08);
+    }
+    .news-btn {
+      margin-top: 0;
+      margin-right: 8px;
+      padding: 5px 12px;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .news-btn:hover {
+      color: var(--accent-hover);
+      border-color: var(--accent);
+      background: rgba(255, 54, 33, 0.08);
+    }
+
+    .modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 10, 16, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 50;
+    }
+    .modal.hidden { display: none; }
+    .modal-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      width: 100%;
+      max-width: 640px;
+      max-height: 80vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+    }
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-header h2 { margin: 0; font-size: 16px; font-weight: 700; }
+    .modal-close {
+      margin-top: 0;
+      padding: 4px 12px;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 14px;
+      line-height: 1.4;
+    }
+    .modal-close:hover { color: var(--text); border-color: var(--muted); background: transparent; }
+    .modal-body { padding: 4px 20px 16px; overflow-y: auto; }
+    .news-item { padding: 12px 0; border-bottom: 1px solid var(--border); }
+    .news-item:last-child { border-bottom: none; }
+    .news-item a { color: var(--text); font-weight: 600; text-decoration: none; }
+    .news-item a:hover { color: var(--accent-hover); }
+    .news-meta { margin-top: 4px; color: var(--muted); font-size: 12px; }
+    .news-desc { margin-top: 6px; color: var(--muted); font-size: 13px; line-height: 1.5; }
   </style>
 </head>
 <body>
@@ -151,10 +232,21 @@
         <th>Email</th>
         <th>Latest price</th>
         <th>Updated</th>
+        <th></th>
       </tr>
     </thead>
     <tbody id="watchlist-body"></tbody>
   </table>
+  </div>
+
+  <div id="news-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="news-modal-title">News</h2>
+        <button type="button" id="news-modal-close" class="modal-close" aria-label="Close">✕</button>
+      </div>
+      <div id="news-modal-body" class="modal-body"></div>
+    </div>
   </div>
 
   <script>
@@ -178,6 +270,20 @@
             : "-";
           const updated = row.updated_at ? new Date(row.updated_at).toLocaleString() : "-";
           tr.innerHTML = `<td>${row.symbol}</td><td>${row.email || "-"}</td><td>${price}</td><td>${updated}</td>`;
+          const actionsTd = document.createElement("td");
+          const newsBtn = document.createElement("button");
+          newsBtn.type = "button";
+          newsBtn.className = "news-btn";
+          newsBtn.textContent = "News";
+          newsBtn.addEventListener("click", () => fetchTickerNews(row.symbol));
+          actionsTd.appendChild(newsBtn);
+          const removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.className = "remove-btn";
+          removeBtn.textContent = "Remove";
+          removeBtn.addEventListener("click", () => removeFromWatchlist(row.symbol));
+          actionsTd.appendChild(removeBtn);
+          tr.appendChild(actionsTd);
           watchlistBody.appendChild(tr);
         });
       } catch (err) {
@@ -208,6 +314,95 @@
         resultEl.textContent = "Request failed: " + err;
       }
     });
+
+    async function removeFromWatchlist(symbol) {
+      resultEl.textContent = "Removing " + symbol + " from watchlist...";
+
+      try {
+        const resp = await fetch("/watchlist", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbol }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          resultEl.textContent = "Error: " + (data.error || resp.statusText);
+          return;
+        }
+        resultEl.textContent = "Removed " + data.deleted + " from your watchlist.";
+        loadWatchlist();
+      } catch (err) {
+        resultEl.textContent = "Request failed: " + err;
+      }
+    }
+
+    const newsModal = document.getElementById("news-modal");
+    const newsModalTitle = document.getElementById("news-modal-title");
+    const newsModalBody = document.getElementById("news-modal-body");
+
+    function closeNewsModal() {
+      newsModal.classList.add("hidden");
+    }
+
+    document.getElementById("news-modal-close").addEventListener("click", closeNewsModal);
+    newsModal.addEventListener("click", (e) => {
+      if (e.target === newsModal) closeNewsModal();
+    });
+
+    async function fetchTickerNews(symbol) {
+      newsModalTitle.textContent = symbol + " — Latest News";
+      newsModalBody.textContent = "Fetching news for " + symbol + "...";
+      newsModal.classList.remove("hidden");
+
+      try {
+        const resp = await fetch("/news", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbol }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          newsModalBody.textContent = "Error: " + (data.error || resp.statusText);
+          return;
+        }
+        newsModalBody.textContent = "";
+        if (!data.articles || data.articles.length === 0) {
+          newsModalBody.textContent = "No news found for " + symbol + ".";
+          return;
+        }
+        data.articles.forEach((a) => {
+          const item = document.createElement("div");
+          item.className = "news-item";
+
+          const link = document.createElement("a");
+          link.href = a.article_url;
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.textContent = a.title || "(untitled)";
+          item.appendChild(link);
+
+          const metaParts = [a.publisher, a.author, a.published_utc ? new Date(a.published_utc).toLocaleString() : ""]
+            .filter(Boolean);
+          if (metaParts.length > 0) {
+            const meta = document.createElement("div");
+            meta.className = "news-meta";
+            meta.textContent = metaParts.join(" · ");
+            item.appendChild(meta);
+          }
+
+          if (a.description) {
+            const desc = document.createElement("div");
+            desc.className = "news-desc";
+            desc.textContent = a.description;
+            item.appendChild(desc);
+          }
+
+          newsModalBody.appendChild(item);
+        });
+      } catch (err) {
+        newsModalBody.textContent = "Request failed: " + err;
+      }
+    }
 
     loadWatchlist();
   </script>
